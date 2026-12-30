@@ -27,7 +27,6 @@ class Database:
                     password_hash TEXT NOT NULL,
                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
-
                 CREATE TABLE IF NOT EXISTS documents (
                     document_id TEXT PRIMARY KEY,
                     user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
@@ -38,7 +37,6 @@ class Database:
                     uploaded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     UNIQUE(user_id, file_hash)
                 );
-
                 CREATE TABLE IF NOT EXISTS chunks (
                     chunk_id INTEGER PRIMARY KEY AUTOINCREMENT,
                     document_id TEXT NOT NULL REFERENCES documents(document_id) ON DELETE CASCADE,
@@ -49,13 +47,9 @@ class Database:
                     vector_id INTEGER,
                     UNIQUE(document_id, chunk_index)
                 );
-
-                CREATE INDEX IF NOT EXISTS idx_documents_user
-                    ON documents(user_id);
-                CREATE INDEX IF NOT EXISTS idx_chunks_user
-                    ON chunks(user_id);
-                CREATE INDEX IF NOT EXISTS idx_chunks_document
-                    ON chunks(document_id);
+                CREATE INDEX IF NOT EXISTS idx_documents_user ON documents(user_id);
+                CREATE INDEX IF NOT EXISTS idx_chunks_user ON chunks(user_id);
+                CREATE INDEX IF NOT EXISTS idx_chunks_document ON chunks(document_id);
                 """
             )
 
@@ -73,12 +67,8 @@ class Database:
             ).fetchone()
 
     def create_document(
-        self,
-        document_id: str,
-        user_id: str,
-        filename: str,
-        stored_path: str,
-        file_hash: str,
+        self, document_id: str, user_id: str, filename: str,
+        stored_path: str, file_hash: str,
     ) -> None:
         with self.connect() as conn:
             conn.execute(
@@ -88,14 +78,33 @@ class Database:
                 (document_id, user_id, filename, stored_path, file_hash),
             )
 
-    def add_chunks(self, rows: Iterable[tuple]) -> None:
+    def find_document_by_hash(self, user_id: str, file_hash: str):
+        with self.connect() as conn:
+            return conn.execute(
+                """SELECT document_id, filename FROM documents
+                   WHERE user_id = ? AND file_hash = ?""",
+                (user_id, file_hash),
+            ).fetchone()
+
+    def add_chunks(self, rows: Iterable[tuple]) -> list[int]:
         with self.connect() as conn:
             conn.executemany(
                 """INSERT INTO chunks
-                   (document_id, user_id, chunk_index, text, page_number, vector_id)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
+                   (document_id, user_id, chunk_index, text, page_number)
+                   VALUES (?, ?, ?, ?, ?)""",
                 rows,
             )
+            document_id = next(iter(rows))[0] if not isinstance(rows, list) else rows[0][0]
+            found = conn.execute(
+                "SELECT chunk_id FROM chunks WHERE document_id = ? ORDER BY chunk_index",
+                (document_id,),
+            ).fetchall()
+            ids = [int(row["chunk_id"]) for row in found]
+            conn.executemany(
+                "UPDATE chunks SET vector_id = chunk_id WHERE chunk_id = ?",
+                [(chunk_id,) for chunk_id in ids],
+            )
+            return ids
 
     def set_document_status(self, document_id: str, status: str) -> None:
         with self.connect() as conn:
@@ -126,8 +135,8 @@ class Database:
         placeholders = ",".join("?" for _ in vector_ids)
         with self.connect() as conn:
             return conn.execute(
-                f"""SELECT c.chunk_id, c.text, c.page_number, d.filename,
-                           d.document_id
+                f"""SELECT c.chunk_id, c.vector_id, c.text, c.page_number,
+                           d.filename, d.document_id
                     FROM chunks c
                     JOIN documents d ON d.document_id = c.document_id
                     WHERE c.user_id = ? AND c.vector_id IN ({placeholders})""",
