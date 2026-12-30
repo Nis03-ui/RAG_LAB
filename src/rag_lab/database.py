@@ -87,6 +87,14 @@ class Database:
             ).fetchone()
 
     def add_chunks(self, rows: Iterable[tuple]) -> list[int]:
+        rows = list(rows)
+        if not rows:
+            return []
+        document_ids = {row[0] for row in rows}
+        if len(document_ids) != 1:
+            raise ValueError("A chunk batch must belong to exactly one document.")
+        document_id = rows[0][0]
+
         with self.connect() as conn:
             conn.executemany(
                 """INSERT INTO chunks
@@ -94,9 +102,9 @@ class Database:
                    VALUES (?, ?, ?, ?, ?)""",
                 rows,
             )
-            document_id = next(iter(rows))[0] if not isinstance(rows, list) else rows[0][0]
             found = conn.execute(
-                "SELECT chunk_id FROM chunks WHERE document_id = ? ORDER BY chunk_index",
+                """SELECT chunk_id FROM chunks
+                   WHERE document_id = ? ORDER BY chunk_index""",
                 (document_id,),
             ).fetchall()
             ids = [int(row["chunk_id"]) for row in found]
